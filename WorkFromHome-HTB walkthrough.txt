@@ -1,0 +1,230 @@
+1. Identify the phishing URL that the user clicked on, resulting in credential harvesting.
+URL phishing: http://login.wowzalnc.co.th/logon.php
+Check file History in folder Chrome - Using SQLite3
+
+2. When did the threat actor gain access to the victim's computer via RDP for the first time?
+2025-05-27 11:59:57
+Check log Security - Logon Type 10
+
+3. The threat actor accessed several sensitive files on the victim's work-related folder. What is the full path of the PowerPoint presentation file opened by the attacker?
+Check file $MFT - tools:MTFEcmd
+Command:
+dotnet MFTECmd.dll \
+  -f ../WorkFromHome/C/\$MFT \ 
+  --csv out \
+  --csvf mft.csv
+=> Search in mft.csv key ".pptx" => Proposal to CFO.txt
+
+4. The threat actor discovered a privilege that allows specific volume-level management operations and could be exploited to get full control over the C drive. What is this special privilege?
+Google search=> SeManageVolumePrivilege
+
+5. What is the name of the executable downloaded by the threat actor to exploit previously found privilege?
+Google search SeManageVolumePrivilege exploit => see the link: https://medium.com/@mrlionofficial/privilege-escalation-via-semanagevolumeprivilege-2ebc0077b961 => try SeManageVolumeExploit.exe
+
+6. What is the full URL from where the threat actor tried to download a DLL file?
+6.1 Tìm kiếm SeManageVolume Exploit => Tìm được link git: https://github.com/CsEnox/SeManageVolumeExploit
+=> Trong link này thấy dòng: "Overwriting "Printconfig.dll" for SYSTEM Shell Access"
+==>> Khả năng .dll này là file đang cần tìm 
+
+6.2 Kiểm tra file History trong folder Chrome - User: Otello.j
+Sử dụng SQLite3
++ Tìm các file đã tải xuống:
+sqlite> SELECT
+  d.id,
+  d.target_path,
+  d.received_bytes,
+  d.total_bytes,
+  d.state,
+  d.interrupt_reason,
+  datetime(d.start_time/1000000 - 11644473600, 'unixepoch') AS start_time_utc,
+  datetime(d.end_time/1000000 - 11644473600, 'unixepoch') AS end_time_utc
+FROM downloads d
+ORDER BY d.start_time;
+
+Kết quả:
+4|C:\Users\otello.j\Downloads\SeManageVolumeExploit.exe|12288|12288|1|0|2025-05-28 12:43:33|2025-05-28 12:43:39
+5|C:\Users\otello.j\Downloads\PrintConfig.dll|0|9216|2|41|2025-05-28 12:44:01|1601-01-01 00:00:00
+6|C:\Users\otello.j\Downloads\a.vbs|92|92|1|0|2025-05-28 12:55:05|2025-05-28 12:55:15
+=> Diễn giải: 
+SeManageVolumeExploit.exe:
+received_bytes = 12288
+total_bytes    = 12288
+state           = 1 (Complete)
+interrupt_reason= 0
+=> File download hoàn chỉnh
+
+PrintConfig.dll
+received_bytes = 0
+total_bytes    = 9216
+state           = 2 (Cancelled)
+interrupt_reason= 41
+end_time        = 1601-01-01
+=> Download bị cancelled
+received_bytes = 0	Không có byte nào được tải
+state = 2	Download bị cancelled
+interrupt_reason = 41	Chrome: Aborted / policy / user action
+end_time = 1601	Download chưa bao giờ hoàn tất
+==>> Download bắt đầu thì bị hủy ngay lập tức 
+
+a.vbs script => Thành công 
+
+6.3 Kiểm tra đường dẫn (URL) đã dùng để tải:
+SELECT d.id, u.url
+FROM downloads d
+JOIN downloads_url_chains u ON d.id = u.id
+WHERE d.id = 5;
+=> http://freehackingtool.com/tools/PrintConfig.dll
+
+7. The malicious DLL file was not successfully downloaded, as the download was interrupted by the safe browsing safety feature. Research Browser forensics and find the description of the interrupt reason that caused the download to be disrupted.
+Dựa trên mã interrupt vừa rồi search: interrupt_reason = 41 description
+=> Kết quả:
+Value: 41
+Name: USER_SHUTDOWN
+Description: The user shut down the browser (internal use only: resume pending downloads if possible
+Link: https://dfir.blog/chrome-values-lookup-tables/#:~:text=Download%20Interrupt%20Reason,30
+
+8. Since the download was not successful from the browser directly, which LOLBIN did the threat actor use to download this file successfully?
+Search Google LOLBIN - thấy một số common msbuild.exe, regsvr32.exe, mshta.exe, and certutil.exe => thử thì certutil.exe hợp lệ (Sẽ tìm kiếm câu chạy sau)
+
+9. When was the malicious DLL file successfully downloaded using this LOLBIN?
+Thử kiểm tra với log security (Event ID 4688 - process certutil.exe) và file Prefetch có trong folder C\ (CERTUTIL.EXE-*.pf) thì không có dữ liệu liên quan. Mình có nhờ chatGPT thì có một gợi y là Check USN Journal - file $J trong $Extend
+Sử dụng MTFEcmd lệnh:
+dotnet MFTECmd.dll \
+  -f ~/Desktop/WorkFromHome/C/\$Extend/\$J \ 
+  --csv out \
+  --csvf usn.csv 
+
+Tại thư mục out trong thư mục MTFEcmd (tools), tìm được file usn.csv, sử dụng lệnh:
+grep -i PrintConfig.dll usn.csv
+
+Kết quả thu được:
+PrintConfig.dll,.dll,124828,3,111794,2,,49728928,2025-05-28 12:45:37.5383174,FileCreate,Archive,9227680,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,124828,3,111794,2,,49729024,2025-05-28 12:45:37.5396489,DataExtend|FileCreate,Archive,9227776,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,124828,3,111794,2,,49729120,2025-05-28 12:45:37.5408777,DataExtend|FileCreate|Close,Archive,9227872,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,104051,1,4245,1,,49743352,2025-05-28 12:47:06.3697466,FileDelete|Close,Archive,9242104,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,124828,3,111794,2,,49743928,2025-05-28 12:47:55.1295657,RenameOldName,Archive,9242680,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+Printconfig.dll,.dll,124828,3,4245,1,,49746296,2025-05-28 12:48:29.3944456,RenameNewName,Archive,9245048,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+Printconfig.dll,.dll,124828,3,4245,1,,49746392,2025-05-28 12:48:29.3953832,RenameNewName|Close,Archive,9245144,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+Printconfig.dll,.dll,124828,3,4245,1,,52449400,2025-05-28 15:32:38.7098413,BasicInfoChange,Normal,11948152,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+Printconfig.dll,.dll,124828,3,4245,1,,52452472,2025-05-28 15:32:39.0225562,BasicInfoChange|Close,Normal,11951224,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+Printconfig.dll,.dll,124828,3,4245,1,,52697256,2025-05-28 15:41:47.0992380,FileDelete|Close,Normal,12196008,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,110996,3,4245,1,,52740584,2025-05-28 15:43:52.4838600,FileCreate|EaChange,Archive,12239336,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,110996,3,4245,1,,52740680,2025-05-28 15:43:52.7484784,DataExtend|FileCreate|EaChange,Archive,12239432,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,110996,3,4245,1,,52740776,2025-05-28 15:43:52.8424146,DataOverwrite|DataExtend|FileCreate|EaChange,Archive,12239528,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,110996,3,4245,1,,52741040,2025-05-28 15:43:53.1590395,DataOverwrite|DataExtend|FileCreate|EaChange|BasicInfoChange,Archive,12239792,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,110996,3,4245,1,,52741136,2025-05-28 15:43:53.1590395,DataOverwrite|DataExtend|FileCreate|EaChange|BasicInfoChange|Close,Archive,12239888,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+PrintConfig.dll,.dll,110996,3,4245,1,,52775320,2025-05-28 15:47:01.2013497,FileDelete|Close,Archive,12274072,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+
+Dòng đầu tiên thấy được FileCreate time: 2025-05-28 12:45:37
+
+10. To gain System privileges, the threat actor replaced an existing DLL with the same name. What is the original path of the legitimate DLL?
+https://github.com/CsEnox/SeManageVolumeExploit => Thấy phương pháp khai thác nhắm vào thay DLL hợp lệ - cụ thể là PrintConfig.dll có ở C:\Windows\System32\spool\drivers\x64\3\Printconfig.dll
+
+11. The threat actor removed the legitimate DLL before replacing it with the malicious DLL. When was the legit DLL deleted?
+Như kết quả ở trên, thấy dòng FileDelete ở time - 2025-05-28 12:47:06.3697466
+
+12. When was the malicious DLL detected as malware?
+Để y từ "detected" - mình sẽ dựa vào file log defender - event id 1116 để kiểm tra
+Tools: chainsaw - Command: ./chainsaw search -t "Event.System.EventID: =1116" ../WorkFromHome/C/Windows/System32/winevt/logs/Microsoft-Windows-Windows\ Defender%4Operational.evtx
+Thấy được thời điểm đầu tiên xuất hiện cảnh báo liên quan đến PrintConfig.dll là: 2025-05-28 15:19:35
+
+13. The threat actor initiated a Windows component to load this DLL. What is the CLSID of this component?
+Tham khảo link: https://medium.com/@AmrKhaled/hackthebox-sherlocks-write-up-workfromhome-673f8dcea3ff
+
+14. What is the name of the service/object associated with this CLSID?
+Tại event 1116 ở trên, đọc mô tả thì thấy dòng có service: PrintNotify 
+
+15. What is the SHA1 hash of the malicious DLL file?
+Mình nhờ chatGPT gợi y: "Làm sao để kiểm tra hash của 1 file bị detect trong log defender" => Tìm trong MPDetection/MPLog đường dẫn: C:\ProgramData\Microsoft\Windows Defender\Support\
+và tìm được file: MPLog-20250528-145950.log =>cop ra máy window để đọc
+Tìm kiếm từ khóa PrintConfig.dll và thấy:
+2025-05-28T15:19:28.421 SDN:Issuing SDN query for \\?\C:\Windows\system32\spool\drivers\x64\3\PrintConfig.dll (\\?\C:\Windows\system32\spool\drivers\x64\3\PrintConfig.dll) (sha1=916564984e38f8bb91921cd4e40b64156a72142b, sha2=09130eeeb53a41a5b765915c5a45558486823a4a7e6214e658d71a4827600f45)
+sha1: 916564984e38f8bb91921cd4e40b64156a72142b
+
+16. A Second DLL file was downloaded from the same malicious domain. Where was it downloaded on the filesystem?
+Với file usn.csv đã ra được trước đó liên quan đến các file .dll, mình có nhờ chatGPT gợi y và có gợi y tìm theo time gần nhất theo file PrintConfig.dll đã được thao tác (khoảng 2025-05-28 12:47:00.0000), sử dụng command:
+awk -F',' '
+$9 >= "2025-05-28 12:45:00" &&
+$9 <= "2025-05-28 13:00:00" &&
+tolower($1) ~ /\.dll/ &&
+tolower($1) !~ /printconfig/
+' usn.csv
+Lọc trong khoảng này những file .dll và bỏ đi những file tên PrintConfig trong file này, thu được:
+tzres.dll,.dll,104051,2,111794,2,,49743448,2025-05-28 12:47:30.8061331,FileCreate,Archive,9242200,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,111794,2,,49743528,2025-05-28 12:47:30.8721893,FileCreate|SecurityChange,Archive,9242280,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,111794,2,,49743608,2025-05-28 12:47:30.8721893,DataExtend|FileCreate|SecurityChange,Archive,9242360,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,111794,2,,49743688,2025-05-28 12:47:30.8731898,DataOverwrite|DataExtend|FileCreate|SecurityChange,Archive,9242440,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,111794,2,,49743768,2025-05-28 12:47:30.8731898,DataOverwrite|DataExtend|FileCreate|SecurityChange|BasicInfoChange,Archive,9242520,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,111794,2,,49743848,2025-05-28 12:47:30.8731898,DataOverwrite|DataExtend|FileCreate|SecurityChange|BasicInfoChange|Close,Archive,9242600,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,111794,2,,49771216,2025-05-28 12:49:15.1813431,RenameOldName,Archive,9269968,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,4301,1,,49771296,2025-05-28 12:49:15.1813431,RenameNewName,Archive,9270048,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,4301,1,,49771376,2025-05-28 12:49:15.2000569,RenameNewName|Close,Archive,9270128,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,104051,2,4301,1,,49785168,2025-05-28 12:51:56.0763468,FileDelete|Close,Archive,9283920,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres[1].dll,.dll,125078,2,125077,2,,49795392,2025-05-28 12:54:23.0204135,FileCreate,Archive|NotContentIndexed,9294144,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres[1].dll,.dll,125078,2,125077,2,,49795480,2025-05-28 12:54:23.0245911,DataExtend|FileCreate,Archive|NotContentIndexed,9294232,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres[1].dll,.dll,125078,2,125077,2,,49795568,2025-05-28 12:54:23.0413474,DataExtend|FileCreate|Close,Archive|NotContentIndexed,9294320,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,125079,2,4301,1,,49795656,2025-05-28 12:54:23.0444678,FileCreate,Archive,9294408,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,125079,2,4301,1,,49795736,2025-05-28 12:54:23.0444678,DataExtend|FileCreate,Archive,9294488,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+tzres.dll,.dll,125079,2,4301,1,,49795816,2025-05-28 12:54:23.0486015,DataExtend|FileCreate|Close,Archive,9294568,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+=> là file tzres.dll
+
+Tìm kiếm trong file mft.csv đã tạo, thu được đường dẫn của file này:
+C:\Windows\System32\wbem\tzres.dll
+
+17. When was this DLL downloaded on the system?
+Trong kết quả trên, thấy tzres.dll sau một loạt thao tác tạo và delete, xuất hiện 1 file tzres[1].dll - FileCreate ở thời điểm: 2025-05-28 12:54:23, khả năng cao đây chính là file đã được cài về
+=> 2025-05-28 12:54:23
+
+18. The threat actor downloaded a VBScript for command execution to facilitate the DLL execution of the second malicious DLL. What is the full path of this script after it was moved to a new location?
+Như đã chạy truy vấn trong History ở trên, thấy được a.vbs đã được tải xuống, kiểm tra trong thư mục /C bằng câu lệnh: find . -name "a.vbs" thì thấy được nằm trong: ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp
+
+19. What is the full command that the script is configured to execute?
+Kiểm tra file .vbs thì có nội dung:
+Set WshShell = CreateObject("WScript.Shell")
+WshShell.Run "cmd.exe /c systeminfo", 0, False
+
+=> Lệnh được chạy: cmd.exe /c systeminfo
+
+20. The threat actor configured the VBS script to be hidden from the Windows GUI (File Explorer). When was this attribute set on the file?
+Sử dụng ChatGPT, có gợi y cho mình pp để tìm dựa trên file usn.csv. Lý do tìm ở đây là vì: Đề bài đưa ra là file này đã bị hidden <=> Thuộc tính hidden được setup => Bài toán đưa ra: Thời điểm nào thuộc tính đã được set/thay đổi; ChatGPT đề cập cho mình: Windows Explorer ẩn file khi FILE_ATTRIBUTE_HIDDEN (0x2) được set và thuộc tính này được lưu trong: $STANDARD_INFORMATION (NTFS) và Và USN Journal → BasicInfoChange 
+USN Journal đã có => lọc file a.vbs, và lọc cụm BasicInfoChange
+Command:
+grep -i "a.vbs" usn.csv | grep -i "BasicInfoChange"
+Thu được:
+grep -i "a.vbs" usn.csv | grep -i "BasicInfoChange"
+
+a.vbs,.vbs,125080,2,1456,1,,49808864,2025-05-28 12:56:11.4195361,BasicInfoChange,Hidden|Archive,9307616,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+a.vbs,.vbs,125080,2,1456,1,,49808936,2025-05-28 12:56:11.4240550,BasicInfoChange|Close,Hidden|Archive,9307688,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+a.vbs,.vbs,130054,1,130053,1,,54823904,2025-05-28 16:04:20.4731555,DataOverwrite|DataExtend|DataTruncation|NamedDataOverwrite|NamedDataExtend|FileCreate|SecurityChange|BasicInfoChange|StreamChange,Hidden|Archive,14322656,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+a.vbs,.vbs,130054,1,130053,1,,54823976,2025-05-28 16:04:20.4891961,DataOverwrite|DataExtend|DataTruncation|NamedDataOverwrite|NamedDataExtend|FileCreate|SecurityChange|BasicInfoChange|StreamChange|Close,Hidden|Archive,14322728,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+a.vbs,.vbs,130054,1,130053,1,,54824048,2025-05-28 16:04:20.4891961,BasicInfoChange,Hidden|Archive,14322800,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+a.vbs,.vbs,130054,1,130053,1,,54824120,2025-05-28 16:04:20.4891961,BasicInfoChange|Close,Hidden|Archive,14322872,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+a.vbs,.vbs,130054,1,130053,1,,54824192,2025-05-28 16:04:20.4891961,BasicInfoChange,Hidden|Archive,14322944,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+a.vbs,.vbs,130054,1,130053,1,,54824264,2025-05-28 16:04:20.4891961,BasicInfoChange|Close,Hidden|Archive,14323016,/home/vuongnq/Desktop/WorkFromHome/C/$Extend/$J
+Ở dòng đầu tiên, thấy BasicInfoChange, Hidden được set vào 2025-05-28 12:56:11
+=> 2025-05-28 12:56:11
+
+
+21. Which process loads the previously identified DLL with this command? The command executed by the VBS script ultimately facilitates loading and execution of the Second malicious DLL, providing persistence and execution capabilities to the attacker.
+DLL nằm ở C:\Windows\System32\wbem, đây là thư mục được các nhà cung cấp WMI sử dụng.
+DLL của nhà cung cấp WMI được tải bởi quy trình Máy chủ nhà cung cấp WMI (wmiprvse.exe), do đó tiến trình này đã tải DLL độc hại.
+
+22. The threat actor downloaded an image file to change the desktop wallpaper. What is the full path of this file?
+Tìm trong file ConsoleHost_history.txt thì thấy:C:/Users/Public/Pictures/gg.bmp 
+
+23. The threat actor then proceeded to change the desktop wallpaper of the compromised user to the newly downloaded image. Find the time when the wallpaper was altered?
+Tìm kiếm trong log Powershell cụm gg.bmp => thì thấy một path liên quan trong đó có một path là qq.bmp => xem, thời gian ở XML tại 2025-05-28 12:59:30
+
+24. When did the victim user log in to their workstation after the compromise?
+Kiểm tra trong Security - Event ID 4624 -user otello.j đăng nhập sau 12:59:30 là 15:04:41
+
+25. What is the message on the new wallpaper?
+Tham khảo link: https://medium.com/@AmrKhaled/hackthebox-sherlocks-write-up-workfromhome-673f8dcea3ff
+
+https://labs.hackthebox.com/achievement/sherlock/2764066/1039
+ 
+
+ 
+
+
+
